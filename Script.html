@@ -1,0 +1,558 @@
+<script>
+(function () {
+'use strict';
+
+/* ---------- util ---------- */
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => [...(r || document).querySelectorAll(s)];
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const rp = n => 'Rp' + (Number(n) || 0).toLocaleString('id-ID');
+const BLN = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+const tgl = iso => { const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? (+m[3]) + ' ' + BLN[+m[2] - 1] + ' ' + m[1] : '—'; };
+const mem = {};
+const store = {
+  get(k) { try { return sessionStorage.getItem(k); } catch (e) { return mem[k] || null; } },
+  set(k, v) { try { sessionStorage.setItem(k, v); } catch (e) { mem[k] = v; } },
+  del(k) { try { sessionStorage.removeItem(k); } catch (e) { delete mem[k]; } }
+};
+const S = { token: store.get('tk') || '', user: null, cfg: null, page: '', boot: null };
+const root = $('#root');
+
+const ICON = {
+  book: '<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7c4-2 8-2 12 1 4-3 8-3 12-1v18c-4-2-8-2-12 1-4-3-8-3-12-1z"/><path d="M16 8v18"/></svg>',
+  l: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>',
+  r: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M9 5l7 7-7 7"/></svg>',
+  plus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>'
+};
+const logo = nama => `<span class="brand">${ICON.book}<span>${esc(nama || 'Pustaka')}</span></span>`;
+
+function toast(msg, type) {
+  const t = document.createElement('div');
+  t.className = 'toast ' + (type || '');
+  t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), type === 'err' ? 6000 : 3500);
+}
+
+function call(aksi, p) {
+  return new Promise((res, rej) => {
+    google.script.run
+      .withSuccessHandler(r => {
+        if (r && r.ok) return res(r.data);
+        const m = (r && r.error) || 'Terjadi kesalahan.';
+        if (m === 'SESI_HABIS') { lokalKeluar(true); return rej(new Error('Sesi berakhir, silakan masuk lagi.')); }
+        rej(new Error(m));
+      })
+      .withFailureHandler(e => rej(new Error((e && e.message) || 'Gagal menghubungi server.')))
+      .api(aksi, S.token, p || {});
+  });
+}
+
+function openModal({ title, html, wide }) {
+  const back = document.createElement('div');
+  back.className = 'mback';
+  back.innerHTML = `<div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="mhead"><h3>${esc(title)}</h3><button class="x" type="button" aria-label="Tutup">×</button></div><div class="mbody">${html}</div></div>`;
+  document.body.appendChild(back);
+  const onk = e => { if (e.key === 'Escape') close(); };
+  const close = () => { back.remove(); document.removeEventListener('keydown', onk); };
+  document.addEventListener('keydown', onk);
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  $('.x', back).onclick = close;
+  $$('[data-x]', back).forEach(b => b.onclick = close);
+  const f = $('input,select,textarea', back); if (f) f.focus();
+  return { el: back, close, $: s => $(s, back), $$: s => $$(s, back) };
+}
+
+function konfirm(msg, label) {
+  return new Promise(res => {
+    const m = openModal({ title: 'Konfirmasi', html: `<p>${esc(msg)}</p><div class="mfoot"><span class="sp"></span><button class="btn btn-ghost" data-x type="button">Batal</button><button class="btn btn-danger" id="ok" type="button">${esc(label || 'Ya, lanjutkan')}</button></div>` });
+    let done = false;
+    m.$('#ok').onclick = () => { done = true; m.close(); res(true); };
+    const obs = new MutationObserver(() => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!done) res(false); } });
+    obs.observe(document.body, { childList: true });
+  });
+}
+
+async function busy(btn, fn) {
+  const t = btn.textContent; btn.disabled = true; btn.textContent = 'Memproses…';
+  try { return await fn(); } finally { btn.disabled = false; btn.textContent = t; }
+}
+
+function hue(s) { let h = 7; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function cover(b) {
+  const h = hue(b.judul);
+  const img = b.sampul_url ? `<img src="${esc(b.sampul_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
+  return `<div class="cover" style="background:linear-gradient(160deg,hsl(${h},42%,46%),hsl(${(h + 35) % 360},48%,28%))"><div class="ct">${esc(b.judul)}</div><div class="ca">${esc(b.penulis)}</div>${img}</div>`;
+}
+function bcard(b) {
+  return `<button class="bcard" data-id="${esc(b.id_buku)}" type="button" aria-label="${esc(b.judul)}">${cover(b)}<div class="cat">${esc(b.kategori || 'Umum')}</div><div class="ti">${esc(b.judul)}</div><div class="au">${esc(b.penulis)}</div>${b.stok_total != null ? `<div class="stock ${b.stok_tersedia > 0 ? 'ok' : 'no'}">${b.stok_tersedia > 0 ? b.stok_tersedia + ' dari ' + b.stok_total + ' tersedia' : 'Stok habis'}</div>` : ''}</button>`;
+}
+const badgeStatus = s => `<span class="badge ${{ Dipinjam: 'b-tan', Terlambat: 'b-bad', Selesai: 'b-ok', Dikembalikan: 'b-ok' }[s] || 'b-mute'}">${esc(s)}</span>`;
+function fdata(form) { return Object.fromEntries(new FormData(form)); }
+
+/* ---------- boot ---------- */
+google.script.run
+  .withSuccessHandler(b => {
+    S.boot = b;
+    if (!b.terpasang) return wizard();
+    if (S.token) {
+      call('me').then(d => { S.user = d.user; S.cfg = d.cfg; app(); }).catch(() => { store.del('tk'); S.token = ''; login(); });
+    } else login();
+  })
+  .withFailureHandler(e => { root.innerHTML = `<div class="center"><div class="authcard"><h2>Gagal memuat</h2><p class="sub">${esc(e.message)}</p></div></div>`; })
+  .boot();
+
+function lokalKeluar(tampil) {
+  store.del('tk'); S.token = ''; S.user = null;
+  login();
+  if (tampil) toast('Sesi berakhir, silakan masuk lagi.', 'err');
+}
+
+/* ============================================================
+ * WIZARD PEMASANGAN
+ * ============================================================ */
+function wizard() {
+  const W = {
+    step: 0, err: '',
+    d: { nama: '', mode: 'baru', url: '', au: '', an: '', ap: '', ap2: '', denda: 1000, maks: 0, lama: 7, buku: 3, perp: 1, blokir: true, contoh: true }
+  };
+  const NAMA = ['Mulai', 'Perpustakaan', 'Akun admin', 'Aturan', 'Pasang'];
+
+  function frame(body, foot) {
+    root.innerHTML = `<div class="center"><div class="wz">
+      <div class="wz-top">${logo(W.d.nama || 'Pustaka')}<div class="steps">${NAMA.map((n, i) => `<i class="${i <= W.step ? 'on' : ''}"></i>`).join('')}</div><div class="steps-l">Langkah ${W.step + 1} dari ${NAMA.length} · ${NAMA[W.step]}</div></div>
+      <div class="wz-body">${body}${W.err ? `<div class="alert" role="alert">${esc(W.err)}</div>` : ''}</div>
+      <div class="wz-foot">${foot}</div></div></div>`;
+  }
+  const bind = () => $$('[data-k]').forEach(el => {
+    const k = el.dataset.k;
+    const ev = el.type === 'checkbox' || el.type === 'radio' || el.tagName === 'SELECT' ? 'change' : 'input';
+    el.addEventListener(ev, () => { W.d[k] = el.type === 'checkbox' ? el.checked : el.value; if (k === 'mode') render(); });
+  });
+  const nav = (back, nextLabel) => `${back ? '<button class="btn btn-ghost" id="bk" type="button">Kembali</button>' : ''}<span class="sp"></span><button class="btn btn-primary" id="nx" type="button">${nextLabel || 'Lanjut'}</button>`;
+  const go = (i, validate) => {
+    if (validate) { const e = validate(); if (e) { W.err = e; return render(); } }
+    W.err = ''; W.step = i; render();
+  };
+
+  function render() {
+    const d = W.d;
+    if (W.step === 0) {
+      frame(`<h2>Selamat datang 👋</h2><p class="sub">Pemasangan ini hanya sekali. Kami akan menyiapkan semuanya untuk Anda — tanpa perlu mengedit spreadsheet secara manual.</p>
+        <div class="feat"><div><b>1 · Database</b>Spreadsheet baru dengan tabel buku, anggota, peminjaman, dan detail peminjaman.</div><div><b>2 · Akun admin</b>Akun pertama untuk mengelola petugas dan pengaturan.</div><div><b>3 · Aturan denda</b>Tarif denda, lama pinjam, dan batas pinjam bisa diubah kapan saja.</div><div><b>4 · Siap pakai</b>Opsional: isi dengan data contoh untuk mencoba.</div></div>
+        <div class="note">Selesaikan pemasangan sekarang juga setelah aplikasi di-deploy. Begitu selesai, halaman ini terkunci otomatis.</div>`,
+        nav(false, 'Mulai'));
+      $('#nx').onclick = () => go(1);
+    } else if (W.step === 1) {
+      frame(`<h2>Perpustakaan Anda</h2><p class="sub">Nama ini tampil di pojok kiri atas aplikasi.</p>
+        <div class="stack" style="margin-top:18px">
+        <label class="field"><span>Nama perpustakaan</span><input data-k="nama" value="${esc(d.nama)}" placeholder="mis. Perpustakaan SMA Harapan" maxlength="60" autofocus></label>
+        <label class="opt ${d.mode === 'baru' ? 'on' : ''}"><input type="radio" name="mode" data-k="mode" value="baru" ${d.mode === 'baru' ? 'checked' : ''}><div><b>Buat spreadsheet baru (disarankan)</b><span>Dibuat otomatis di Google Drive Anda lengkap dengan semua tabel.</span></div></label>
+        <label class="opt ${d.mode === 'ada' ? 'on' : ''}"><input type="radio" name="mode" data-k="mode" value="ada" ${d.mode === 'ada' ? 'checked' : ''}><div><b>Pakai spreadsheet kosong yang sudah ada</b><span>Tempel tautannya; tabel akan ditambahkan sebagai sheet baru.</span></div></label>
+        ${d.mode === 'ada' ? `<label class="field"><span>Tautan spreadsheet</span><input data-k="url" value="${esc(d.url)}" placeholder="https://docs.google.com/spreadsheets/d/…"></label>` : ''}</div>`,
+        nav(true));
+      bind();
+      $('#bk').onclick = () => go(0);
+      $('#nx').onclick = () => go(2, () => !d.nama.trim() ? 'Nama perpustakaan wajib diisi.' : (d.mode === 'ada' && !/docs\.google\.com\/spreadsheets/.test(d.url) ? 'Tempel tautan Google Spreadsheet yang valid.' : ''));
+    } else if (W.step === 2) {
+      frame(`<h2>Buat akun admin</h2><p class="sub">Admin bisa mengelola petugas dan pengaturan. Simpan kata sandinya baik-baik.</p>
+        <div class="form2" style="margin-top:18px">
+        <label class="field full"><span>Nama lengkap</span><input data-k="an" value="${esc(d.an)}" autocomplete="name"></label>
+        <label class="field full"><span>Username <em>(huruf kecil, angka, . _ -)</em></span><input data-k="au" value="${esc(d.au)}" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+        <label class="field"><span>Kata sandi <em>(min. 8 karakter)</em></span><input type="password" data-k="ap" value="${esc(d.ap)}" autocomplete="new-password"></label>
+        <label class="field"><span>Ulangi kata sandi</span><input type="password" data-k="ap2" value="${esc(d.ap2)}" autocomplete="new-password"></label></div>`,
+        nav(true));
+      bind();
+      $('#bk').onclick = () => go(1);
+      $('#nx').onclick = () => go(3, () => {
+        if (!d.an.trim()) return 'Nama lengkap wajib diisi.';
+        if (!/^[a-z0-9._-]{3,30}$/i.test(d.au.trim())) return 'Username 3–30 karakter: huruf, angka, titik, strip, atau garis bawah.';
+        if (d.ap.length < 8) return 'Kata sandi minimal 8 karakter.';
+        if (d.ap !== d.ap2) return 'Konfirmasi kata sandi tidak sama.';
+        return '';
+      });
+    } else if (W.step === 3) {
+      frame(`<h2>Aturan peminjaman</h2><p class="sub">Nilai awal — bisa diubah lagi di menu Pengaturan.</p>
+        <div class="form2" style="margin-top:18px">
+        <label class="field"><span>Denda per hari <em>(Rp / buku)</em></span><input type="number" min="0" data-k="denda" value="${esc(d.denda)}"></label>
+        <label class="field"><span>Batas denda per buku <em>(Rp, 0 = bebas)</em></span><input type="number" min="0" data-k="maks" value="${esc(d.maks)}"></label>
+        <label class="field"><span>Lama pinjam <em>(hari)</em></span><input type="number" min="1" max="365" data-k="lama" value="${esc(d.lama)}"></label>
+        <label class="field"><span>Maks. buku per anggota</span><input type="number" min="1" max="50" data-k="buku" value="${esc(d.buku)}"></label>
+        <label class="field"><span>Maks. perpanjangan <em>(kali)</em></span><input type="number" min="0" max="10" data-k="perp" value="${esc(d.perp)}"></label>
+        <div></div>
+        <label class="check full"><input type="checkbox" data-k="blokir" ${d.blokir ? 'checked' : ''}> Blokir pinjam baru bila anggota punya buku terlambat</label>
+        <label class="check full"><input type="checkbox" data-k="contoh" ${d.contoh ? 'checked' : ''}> Isi dengan data contoh (10 buku, 4 anggota, 2 transaksi)</label></div>`,
+        nav(true));
+      bind();
+      $('#bk').onclick = () => go(2);
+      $('#nx').onclick = () => go(4, () => (d.denda < 0 || d.lama < 1 || d.buku < 1) ? 'Periksa kembali angka yang Anda isi.' : '');
+    } else if (W.step === 4) {
+      frame(`<h2>Siap dipasang</h2><p class="sub">Periksa ringkasan berikut.</p>
+        <div class="kv" style="margin-top:18px">
+          <div><small>Perpustakaan</small><b>${esc(d.nama)}</b></div>
+          <div><small>Database</small><b>${d.mode === 'baru' ? 'Spreadsheet baru' : 'Spreadsheet yang ada'}</b></div>
+          <div><small>Admin</small><b>${esc(d.an)} (${esc(d.au.toLowerCase())})</b></div>
+          <div><small>Denda</small><b>${rp(d.denda)}/hari${+d.maks ? ' (maks ' + rp(d.maks) + ')' : ''}</b></div>
+          <div><small>Pinjam</small><b>${d.lama} hari · maks ${d.buku} buku · ${d.perp}× perpanjang</b></div>
+          <div><small>Data contoh</small><b>${d.contoh ? 'Ya' : 'Tidak'}</b></div></div>
+        <div class="note">Google akan meminta izin akses Spreadsheet saat pertama kali aplikasi dibuka. Itu normal — aplikasi memakainya untuk membuat dan membaca database.</div>`,
+        nav(true, 'Pasang sekarang'));
+      $('#bk').onclick = () => go(3);
+      $('#nx').onclick = pasang;
+    }
+  }
+
+  function pasang() {
+    const d = W.d, pesan = ['Membuat spreadsheet…', 'Menyusun tabel dan kolom…', 'Menyimpan pengaturan…', 'Membuat akun admin…', 'Hampir selesai…'];
+    root.innerHTML = `<div class="center"><div class="wz"><div class="wz-body"><div class="prog"><div class="spin"></div><h2 id="pm">${pesan[0]}</h2><p class="sub">Proses ini memakan waktu sekitar 10–40 detik. Jangan tutup halaman.</p></div></div></div></div>`;
+    let i = 0; const tm = setInterval(() => { i = Math.min(i + 1, pesan.length - 1); const el = $('#pm'); if (el) el.textContent = pesan[i]; }, 3500);
+    google.script.run
+      .withSuccessHandler(r => {
+        clearInterval(tm);
+        if (!r.ok) { W.err = r.error; W.step = 4; return render(); }
+        selesai(r.data);
+      })
+      .withFailureHandler(e => { clearInterval(tm); W.err = e.message; W.step = 4; render(); })
+      .setupRun({
+        mode: d.mode, url: d.url, nama: d.nama.trim(), contoh: d.contoh,
+        admin: { username: d.au.trim(), nama: d.an.trim(), password: d.ap },
+        pengaturan: { nama_perpustakaan: d.nama.trim(), denda_per_hari: +d.denda, denda_maksimal: +d.maks, lama_pinjam_hari: +d.lama, maks_buku_per_anggota: +d.buku, maks_perpanjang: +d.perp, blokir_jika_terlambat: d.blokir }
+      });
+  }
+
+  function selesai(r) {
+    root.innerHTML = `<div class="center"><div class="wz"><div class="wz-top">${logo(W.d.nama)}</div><div class="wz-body"><h2>Pemasangan selesai 🎉</h2><p class="sub">Aplikasi siap dipakai.</p>
+      <ul class="donelist">${r.langkah.map(l => `<li>${esc(l)}</li>`).join('')}</ul>
+      <p class="muted" style="font-size:13px">Database Anda: <a href="${esc(r.url)}" target="_blank" rel="noopener">buka spreadsheet</a>. Cukup dibuka untuk melihat atau mencadangkan — kelola datanya lewat aplikasi ini.</p></div>
+      <div class="wz-foot"><span class="sp"></span><button class="btn btn-primary" id="go" type="button">Masuk sebagai ${esc(r.username)}</button></div></div></div>`;
+    $('#go').onclick = () => { S.boot = { terpasang: true, nama: W.d.nama }; login(r.username); };
+  }
+
+  render();
+}
+
+/* ============================================================
+ * LOGIN
+ * ============================================================ */
+function login(prefill) {
+  const nama = (S.boot && S.boot.nama) || 'Pustaka';
+  root.innerHTML = `<div class="center"><form class="authcard" id="lf">${logo(nama)}<h2>Masuk</h2><p class="sub">Khusus admin dan petugas perpustakaan.</p>
+    <div class="stack"><label class="field"><span>Username</span><input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(prefill || '')}"></label>
+    <label class="field"><span>Kata sandi</span><input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn btn-primary" style="width:100%;padding:12px">Masuk</button></div></form></div>`;
+  const f = $('#lf'); (prefill ? f.password : f.username).focus();
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const b = $('button', f);
+    try {
+      await busy(b, async () => {
+        const d = await call('login', fdata(f));
+        S.token = d.token; store.set('tk', d.token); S.user = d.user; S.cfg = d.cfg;
+      });
+      app();
+    } catch (er) { toast(er.message, 'err'); f.password.value = ''; f.password.focus(); }
+  };
+}
+
+/* ============================================================
+ * SHELL APLIKASI
+ * ============================================================ */
+const MENU = [['beranda', 'Beranda'], ['koleksi', 'Koleksi'], ['anggota', 'Anggota'], ['peminjaman', 'Peminjaman'], ['pengguna', 'Pengguna', 1], ['pengaturan', 'Pengaturan', 1]];
+
+function app() {
+  const adm = S.user.role === 'admin';
+  root.innerHTML = `<div class="shell"><header class="topbar">
+    <a class="brand" href="#/beranda" data-p="beranda">${ICON.book}<span>${esc(S.cfg.nama_perpustakaan)}</span></a>
+    <nav class="nav" aria-label="Menu utama">${MENU.filter(m => !m[2] || adm).map(m => `<a href="#/${m[0]}" data-p="${m[0]}">${m[1]}</a>`).join('')}</nav>
+    <div class="who"><div>${esc(S.user.nama)}<small>${adm ? 'Admin' : 'Petugas'}</small></div><button class="linkbtn" id="pw" type="button">Ganti sandi</button><button class="linkbtn" id="out" type="button">Keluar</button></div>
+  </header><main id="view"></main></div>`;
+  $$('[data-p]').forEach(a => a.onclick = e => { e.preventDefault(); nav(a.dataset.p); });
+  $('#out').onclick = async () => { try { await call('logout'); } catch (e) {} lokalKeluar(false); };
+  $('#pw').onclick = gantiSandi;
+  const h = (location.hash || '').replace('#/', '');
+  nav(MENU.some(m => m[0] === h && (!m[2] || adm)) ? h : 'beranda');
+}
+
+function nav(p) {
+  S.page = p;
+  try { history.replaceState(null, '', '#/' + p); } catch (e) {}
+  $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.p === p));
+  const v = $('#view');
+  v.innerHTML = '<div class="boot"><div class="spin"></div></div>';
+  window.scrollTo(0, 0);
+  const fn = { beranda: pgBeranda, koleksi: pgKoleksi, anggota: pgAnggota, peminjaman: pgPinjam, pengguna: pgPengguna, pengaturan: pgPengaturan }[p];
+  fn(v).catch(e => { v.innerHTML = `<div class="page"><div class="alert">${esc(e.message)}</div></div>`; });
+}
+
+function gantiSandi() {
+  const m = openModal({ title: 'Ganti kata sandi', html: `<form class="stack" id="f"><label class="field"><span>Kata sandi lama</span><input type="password" name="lama" required autocomplete="current-password"></label><label class="field"><span>Kata sandi baru <em>(min. 8 karakter)</em></span><input type="password" name="baru" required minlength="8" autocomplete="new-password"></label><div class="mfoot"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan</button></div></form>` });
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    try { await busy($('.btn-primary', m.el), () => call('sandi_ganti', fdata(e.target))); m.close(); toast('Kata sandi diperbarui.', 'ok'); }
+    catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/* ============================================================
+ * BERANDA
+ * ============================================================ */
+const HERO_SVG = `<svg viewBox="0 0 640 400" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Ilustrasi buku terbuka di tepi pantai"><defs><linearGradient id="sk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a9cfe6"/><stop offset="1" stop-color="#e6f1f6"/></linearGradient><linearGradient id="se" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5aa6c6"/><stop offset="1" stop-color="#2f80a8"/></linearGradient></defs><rect width="640" height="400" fill="url(#sk)"/><circle cx="520" cy="86" r="34" fill="#fff4d6" opacity=".95"/><path d="M60 110q18-14 36 0q18-14 36 0" stroke="#fff" stroke-width="3" fill="none" opacity=".7" stroke-linecap="round"/><rect y="222" width="640" height="98" fill="url(#se)"/><path d="M0 250q80-10 160 0t160 0t160 0t160 0" stroke="#fff" stroke-opacity=".35" stroke-width="3" fill="none"/><path d="M0 318q160-34 320-8t320-10V400H0z" fill="#ead6b8"/><path d="M0 352q200-26 400 0t240-8V400H0z" fill="#dfc7a2"/><g transform="translate(236 118) rotate(-7)"><path d="M0 46q62-26 118 6v120q-56-30-118-6z" fill="#fff" stroke="#c0987c" stroke-width="4" stroke-linejoin="round"/><path d="M118 52q58-32 124-8v120q-66-24-124 6z" fill="#fbf7f3" stroke="#c0987c" stroke-width="4" stroke-linejoin="round"/><path d="M22 78q40-16 76 2M22 100q40-16 76 2M22 122q40-16 76 2M138 82q40-18 80-6M138 104q40-18 80-6" stroke="#d9c4b4" stroke-width="3" fill="none" stroke-linecap="round"/></g><ellipse cx="356" cy="318" rx="140" ry="11" fill="#000" opacity=".08"/></svg>`;
+
+async function pgBeranda(v) {
+  const d = await call('dashboard'), st = d.stats;
+  v.innerHTML = `<section class="hero"><div><h1>Kelola perpustakaan dengan lebih mudah</h1><p class="lead">Catat koleksi, proses peminjaman dan pengembalian, dan biarkan denda keterlambatan dihitung otomatis.</p>
+    <div class="cta"><button class="btn btn-primary" id="nw" type="button">Peminjaman Baru</button><a class="btn btn-ghost" href="#/koleksi" data-go="koleksi">Lihat Koleksi</a></div>
+    <div class="stats"><div><b>${st.judul.toLocaleString('id-ID')}</b><span>Judul Buku</span></div><div><b>${st.anggota.toLocaleString('id-ID')}</b><span>Anggota Aktif</span></div><div><b>${st.dipinjam.toLocaleString('id-ID')}</b><span>Sedang Dipinjam</span></div></div></div>
+    <div class="art">${HERO_SVG}</div></section>
+    <section class="sec"><div class="sec-h"><div><h3>Paling Sering Dipinjam</h3><p>Koleksi terpopuler di perpustakaan</p></div><div class="arrows"><button id="pl" type="button" aria-label="Geser kiri">${ICON.l}</button><button id="pr" type="button" aria-label="Geser kanan">${ICON.r}</button></div></div>
+    ${d.populer.length ? `<div class="carousel" id="car">${d.populer.map(bcard).join('')}</div>` : '<div class="empty">Belum ada buku. Tambahkan di menu Koleksi.</div>'}</section>
+    <section class="sec"><div class="cards3">
+      <div class="card kpi"><small>Eksemplar tersedia</small><b>${st.tersedia} <span class="muted" style="font-size:15px;font-weight:700">/ ${st.eksemplar}</span></b></div>
+      <div class="card kpi ${st.denda_berjalan ? 'warn' : ''}"><small>Denda berjalan (belum dibayar)</small><b>${rp(st.denda_berjalan)}</b></div>
+      <div class="card kpi"><small>Denda terkumpul bulan ini</small><b>${rp(st.denda_bulan)}</b></div></div></section>
+    <section class="sec" style="padding-bottom:48px"><div class="two">
+      <div class="card"><h4>Perlu perhatian · Terlambat (${st.terlambat})</h4>${d.terlambat.length ? `<div class="list">${d.terlambat.map(t => `<div class="li"><div><b>${esc(t.nama_anggota)}</b><small>${esc(t.judul.join(', '))}</small><small>Jatuh tempo ${tgl(t.tgl_jatuh_tempo)} · ${t.hari} hari</small></div><div class="money bad">${rp(t.denda)}</div></div>`).join('')}</div>` : '<div class="empty">Tidak ada keterlambatan. 🎉</div>'}</div>
+      <div class="card"><h4>Transaksi terbaru</h4>${d.terbaru.length ? `<div class="list">${d.terbaru.map(t => `<div class="li"><div><b>${esc(t.nama_anggota)}</b><small>${esc(t.id_peminjaman)} · ${tgl(t.tgl_pinjam)} · ${t.jumlah} buku</small></div>${badgeStatus(t.status_tampil)}</div>`).join('')}</div>` : '<div class="empty">Belum ada transaksi.</div>'}</div></div></section>`;
+  $('#nw').onclick = () => bukaPinjamBaru(() => nav('beranda'));
+  $('[data-go]').onclick = e => { e.preventDefault(); nav('koleksi'); };
+  const car = $('#car');
+  if (car) {
+    $('#pl').onclick = () => car.scrollBy({ left: -320, behavior: 'smooth' });
+    $('#pr').onclick = () => car.scrollBy({ left: 320, behavior: 'smooth' });
+    $$('.bcard', car).forEach(c => c.onclick = () => nav('koleksi'));
+  }
+}
+
+/* ============================================================
+ * KOLEKSI BUKU
+ * ============================================================ */
+async function pgKoleksi(v) {
+  let data = await call('buku_list'), q = '', kat = '';
+  const cats = () => [...new Set(data.map(b => b.kategori).filter(Boolean))].sort();
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Koleksi Buku</h2><p class="sub" id="cnt"></p></div><button class="btn btn-primary" id="add" type="button">${ICON.plus} Tambah Buku</button></div>
+    <div class="bar"><input type="search" id="q" placeholder="Cari judul, penulis, ISBN, rak…" aria-label="Cari buku"><select id="kat" aria-label="Filter kategori"></select></div><div id="gr"></div></div>`;
+  const draw = () => {
+    $('#kat').innerHTML = '<option value="">Semua kategori</option>' + cats().map(c => `<option ${c === kat ? 'selected' : ''}>${esc(c)}</option>`).join('');
+    const t = q.toLowerCase();
+    const L = data.filter(b => (!kat || b.kategori === kat) && (!t || [b.judul, b.penulis, b.isbn, b.rak, b.id_buku, b.penerbit].join(' ').toLowerCase().includes(t)));
+    $('#cnt').textContent = `${L.length} dari ${data.length} judul`;
+    $('#gr').innerHTML = L.length ? `<div class="grid-books">${L.map(bcard).join('')}</div>` : `<div class="empty">${data.length ? 'Tidak ada buku yang cocok.' : 'Belum ada buku. Klik “Tambah Buku” untuk mulai.'}</div>`;
+    $$('#gr .bcard').forEach(c => c.onclick = () => formBuku(data.find(b => b.id_buku === c.dataset.id), cats(), reload));
+  };
+  const reload = async () => { data = await call('buku_list'); draw(); };
+  $('#q').oninput = e => { q = e.target.value; draw(); };
+  $('#kat').onchange = e => { kat = e.target.value; draw(); };
+  $('#add').onclick = () => formBuku(null, cats(), reload);
+  draw();
+}
+
+function formBuku(b, cats, after) {
+  const edit = !!b; b = b || {};
+  const m = openModal({ title: edit ? 'Ubah Buku' : 'Tambah Buku', wide: true, html: `<form class="form2" id="f">
+    <label class="field full"><span>Judul *</span><input name="judul" required value="${esc(b.judul)}"></label>
+    <label class="field"><span>Penulis</span><input name="penulis" value="${esc(b.penulis)}"></label>
+    <label class="field"><span>Penerbit</span><input name="penerbit" value="${esc(b.penerbit)}"></label>
+    <label class="field"><span>Kategori</span><input name="kategori" list="dl-kat" value="${esc(b.kategori)}"><datalist id="dl-kat">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist></label>
+    <label class="field"><span>Tahun terbit</span><input name="tahun" inputmode="numeric" maxlength="4" value="${esc(b.tahun)}"></label>
+    <label class="field"><span>ISBN</span><input name="isbn" value="${esc(b.isbn)}"></label>
+    <label class="field"><span>Rak</span><input name="rak" value="${esc(b.rak)}" placeholder="mis. A1"></label>
+    <label class="field"><span>Jumlah eksemplar *</span><input name="stok_total" type="number" min="0" required value="${esc(b.stok_total != null ? b.stok_total : 1)}">${edit ? `<small>Tersedia saat ini: ${b.stok_tersedia}</small>` : ''}</label>
+    <label class="field"><span>URL sampul <em>(opsional)</em></span><input name="sampul_url" type="url" value="${esc(b.sampul_url)}" placeholder="https://…"></label>
+    <div class="mfoot">${edit ? '<button type="button" class="btn btn-danger" id="del">Hapus</button>' : ''}<span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan</button></div></form>` });
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    const p = fdata(e.target); if (edit) p.id_buku = b.id_buku;
+    try { await busy($('.btn-primary', m.el), () => call('buku_simpan', p)); m.close(); toast('Buku disimpan.', 'ok'); after(); }
+    catch (er) { toast(er.message, 'err'); }
+  };
+  if (edit) m.$('#del').onclick = async () => {
+    if (!await konfirm(`Hapus buku “${b.judul}”? Riwayat peminjamannya akan menampilkan “(buku dihapus)”.`, 'Hapus')) return;
+    try { await call('buku_hapus', { id_buku: b.id_buku }); m.close(); toast('Buku dihapus.', 'ok'); after(); } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/* ============================================================
+ * ANGGOTA
+ * ============================================================ */
+async function pgAnggota(v) {
+  let data = await call('anggota_list'), q = '';
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Anggota</h2><p class="sub" id="cnt"></p></div><button class="btn btn-primary" id="add" type="button">${ICON.plus} Tambah Anggota</button></div>
+    <div class="bar"><input type="search" id="q" placeholder="Cari nama, ID, email, telepon…" aria-label="Cari anggota"></div><div id="tb"></div></div>`;
+  const draw = () => {
+    const t = q.toLowerCase();
+    const L = data.filter(a => !t || [a.nama, a.id_anggota, a.email, a.telepon].join(' ').toLowerCase().includes(t));
+    $('#cnt').textContent = `${L.length} dari ${data.length} anggota`;
+    $('#tb').innerHTML = L.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>ID</th><th>Nama</th><th>Kontak</th><th>Status</th><th>Dipinjam</th><th></th></tr></thead><tbody>${L.map(a => `<tr><td>${esc(a.id_anggota)}</td><td><b>${esc(a.nama)}</b><small>Daftar ${tgl(a.tgl_daftar)}</small></td><td>${esc(a.telepon || '—')}<small>${esc(a.email)}</small></td><td><span class="badge ${a.status === 'aktif' ? 'b-ok' : 'b-mute'}">${esc(a.status)}</span></td><td>${a.sedang_pinjam} buku ${a.terlambat ? '<span class="badge b-bad">Terlambat</span>' : ''}</td><td class="act"><button class="btn btn-line btn-sm" data-id="${esc(a.id_anggota)}" type="button">Ubah</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Belum ada anggota.</div>';
+    $$('#tb [data-id]').forEach(b => b.onclick = () => formAnggota(data.find(a => a.id_anggota === b.dataset.id), reload));
+  };
+  const reload = async () => { data = await call('anggota_list'); draw(); };
+  $('#q').oninput = e => { q = e.target.value; draw(); };
+  $('#add').onclick = () => formAnggota(null, reload);
+  draw();
+}
+
+function formAnggota(a, after) {
+  const edit = !!a; a = a || {};
+  const m = openModal({ title: edit ? 'Ubah Anggota' : 'Tambah Anggota', html: `<form class="form2" id="f">
+    <label class="field full"><span>Nama lengkap *</span><input name="nama" required value="${esc(a.nama)}"></label>
+    <label class="field"><span>Telepon</span><input name="telepon" inputmode="tel" value="${esc(a.telepon)}"></label>
+    <label class="field"><span>Email</span><input name="email" type="email" value="${esc(a.email)}"></label>
+    <label class="field full"><span>Alamat</span><input name="alamat" value="${esc(a.alamat)}"></label>
+    ${edit ? `<label class="field full"><span>Status</span><select name="status"><option value="aktif" ${a.status === 'aktif' ? 'selected' : ''}>Aktif</option><option value="nonaktif" ${a.status === 'nonaktif' ? 'selected' : ''}>Nonaktif (tidak bisa meminjam)</option></select></label>` : ''}
+    <div class="mfoot">${edit ? '<button type="button" class="btn btn-danger" id="del">Hapus</button>' : ''}<span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan</button></div></form>` });
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    const p = fdata(e.target); if (edit) p.id_anggota = a.id_anggota;
+    try { await busy($('.btn-primary', m.el), () => call('anggota_simpan', p)); m.close(); toast('Anggota disimpan.', 'ok'); after(); }
+    catch (er) { toast(er.message, 'err'); }
+  };
+  if (edit) m.$('#del').onclick = async () => {
+    if (!await konfirm(`Hapus anggota “${a.nama}”?`, 'Hapus')) return;
+    try { await call('anggota_hapus', { id_anggota: a.id_anggota }); m.close(); toast('Anggota dihapus.', 'ok'); after(); } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/* ============================================================
+ * PEMINJAMAN
+ * ============================================================ */
+async function pgPinjam(v) {
+  let data = await call('pinjam_list'), f = 'Semua', q = '';
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Peminjaman</h2><p class="sub">Transaksi pinjam, kembali, dan denda otomatis.</p></div><button class="btn btn-primary" id="add" type="button">${ICON.plus} Peminjaman Baru</button></div>
+    <div class="bar"><div class="chips" id="ch"></div><input type="search" id="q" placeholder="Cari anggota, ID, judul buku…" aria-label="Cari peminjaman"></div><div id="tb"></div></div>`;
+  const draw = () => {
+    const cnt = k => k === 'Semua' ? data.length : data.filter(l => l.status_tampil === k).length;
+    $('#ch').innerHTML = ['Semua', 'Dipinjam', 'Terlambat', 'Selesai'].map(k => `<button class="chip ${k === f ? 'on' : ''}" data-f="${k}" type="button">${k} (${cnt(k)})</button>`).join('');
+    $$('#ch .chip').forEach(c => c.onclick = () => { f = c.dataset.f; draw(); });
+    const t = q.toLowerCase();
+    const L = data.filter(l => (f === 'Semua' || l.status_tampil === f) && (!t || (l.id_peminjaman + ' ' + l.nama_anggota + ' ' + l.id_anggota + ' ' + l.items.map(i => i.judul).join(' ')).toLowerCase().includes(t)));
+    $('#tb').innerHTML = L.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>ID</th><th>Anggota</th><th>Buku</th><th>Pinjam</th><th>Jatuh tempo</th><th>Status</th><th>Denda</th><th></th></tr></thead><tbody>${L.map(l => `<tr><td>${esc(l.id_peminjaman)}</td><td><b>${esc(l.nama_anggota)}</b><small>${esc(l.id_anggota)}</small></td><td>${l.items.map(i => `<div>${esc(i.judul)} ${i.status === 'Dikembalikan' ? '<span class="muted">✓</span>' : ''}</div>`).join('')}</td><td>${tgl(l.tgl_pinjam)}</td><td>${tgl(l.tgl_jatuh_tempo)}${l.perpanjang ? `<small>diperpanjang ${l.perpanjang}×</small>` : ''}</td><td>${badgeStatus(l.status_tampil)}</td><td class="money ${l.denda_total ? 'bad' : ''}">${l.denda_total ? rp(l.denda_total) : '—'}${l.denda_berjalan ? '<small>berjalan</small>' : ''}</td><td class="act"><button class="btn ${l.status === 'Dipinjam' ? 'btn-primary' : 'btn-line'} btn-sm" data-id="${esc(l.id_peminjaman)}" type="button">${l.status === 'Dipinjam' ? 'Kembalikan' : 'Detail'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Tidak ada transaksi.</div>';
+    $$('#tb [data-id]').forEach(b => b.onclick = () => detailPinjam(data.find(l => l.id_peminjaman === b.dataset.id), reload));
+  };
+  const reload = async () => { data = await call('pinjam_list'); draw(); };
+  $('#q').oninput = e => { q = e.target.value; draw(); };
+  $('#add').onclick = () => bukaPinjamBaru(reload);
+  draw();
+}
+
+function detailPinjam(l, after) {
+  const aktif = l.items.filter(i => i.status === 'Dipinjam');
+  const m = openModal({ title: `${l.id_peminjaman} · ${l.nama_anggota}`, wide: true, html: `
+    <div class="kv"><div><small>Tanggal pinjam</small><b>${tgl(l.tgl_pinjam)}</b></div><div><small>Jatuh tempo</small><b>${tgl(l.tgl_jatuh_tempo)}</b></div><div><small>Status</small>${badgeStatus(l.status_tampil)}</div><div><small>Petugas</small><b>${esc(l.petugas || '—')}</b></div>${l.catatan ? `<div style="grid-column:1/-1"><small>Catatan</small>${esc(l.catatan)}</div>` : ''}</div>
+    <div class="tblwrap"><table class="tbl"><thead><tr>${aktif.length ? '<th></th>' : ''}<th>Buku</th><th>Status</th><th>Terlambat</th><th>Denda</th></tr></thead><tbody>${l.items.map(i => `<tr>${aktif.length ? `<td>${i.status === 'Dipinjam' ? `<input type="checkbox" class="ck" data-id="${esc(i.id_detail)}" data-d="${i.denda}" checked aria-label="Kembalikan ${esc(i.judul)}">` : ''}</td>` : ''}<td><b>${esc(i.judul)}</b><small>${esc(i.penulis)}</small></td><td>${badgeStatus(i.status)}${i.tgl_kembali ? `<small>${tgl(i.tgl_kembali)}</small>` : ''}</td><td>${i.hari_terlambat ? i.hari_terlambat + ' hari' : '—'}</td><td class="money ${i.denda ? 'bad' : ''}">${i.denda ? rp(i.denda) : '—'}</td></tr>`).join('')}</tbody></table></div>
+    ${aktif.length ? `<div class="sumline"><span>Denda yang harus dibayar untuk buku terpilih</span><b class="money" id="tot"></b></div>` : `<div class="sumline"><span>Total denda</span><b class="money">${rp(l.denda_total)}</b></div>`}
+    <div class="mfoot"><button type="button" class="btn btn-ghost" data-x>Tutup</button><span class="sp"></span>${l.bisa_perpanjang ? `<button type="button" class="btn btn-line" id="pp">Perpanjang</button>` : ''}${aktif.length ? '<button type="button" class="btn btn-primary" id="rt">Kembalikan terpilih</button>' : ''}</div>` });
+  const hit = () => { const t = m.$$('.ck:checked').reduce((a, c) => a + (+c.dataset.d || 0), 0); const el = m.$('#tot'); if (el) el.textContent = rp(t); const b = m.$('#rt'); if (b) b.disabled = !m.$$('.ck:checked').length; };
+  m.$$('.ck').forEach(c => c.onchange = hit); hit();
+  if (m.$('#rt')) m.$('#rt').onclick = async e => {
+    const ids = m.$$('.ck:checked').map(c => c.dataset.id);
+    try {
+      const r = await busy(e.target, () => call('pinjam_kembali', { ids }));
+      m.close(); toast(`${r.jumlah} buku dikembalikan. ${r.total_denda ? 'Denda: ' + rp(r.total_denda) : 'Tanpa denda.'}`, 'ok'); after();
+    } catch (er) { toast(er.message, 'err'); }
+  };
+  if (m.$('#pp')) m.$('#pp').onclick = async e => {
+    try { const r = await busy(e.target, () => call('pinjam_perpanjang', { id_peminjaman: l.id_peminjaman })); m.close(); toast('Diperpanjang sampai ' + tgl(r.tgl_jatuh_tempo), 'ok'); after(); }
+    catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+async function bukaPinjamBaru(after) {
+  let ang, buku;
+  try { [ang, buku] = await Promise.all([call('anggota_list'), call('buku_list')]); } catch (e) { return toast(e.message, 'err'); }
+  ang = ang.filter(a => a.status === 'aktif'); buku = buku.filter(b => b.stok_tersedia > 0);
+  const sel = [], maks = S.cfg.maks_buku_per_anggota;
+  const m = openModal({ title: 'Peminjaman Baru', wide: true, html: `<form id="f" class="stack">
+    <label class="field"><span>Anggota</span><input id="pa" list="dl-a" placeholder="Ketik nama atau ID anggota" autocomplete="off" required><datalist id="dl-a">${ang.map(a => `<option value="${esc(a.id_anggota + ' — ' + a.nama)}"></option>`).join('')}</datalist><small id="pai"></small></label>
+    <div class="field"><span>Buku <em>(maks. ${maks})</em></span><input id="pb" type="search" placeholder="Cari judul, penulis, atau rak…" autocomplete="off"><div class="pick" id="pr" hidden></div><div class="sel" id="ps"></div></div>
+    <div class="form2"><label class="field"><span>Lama pinjam (hari)</span><input id="du" type="number" min="1" max="365" value="${S.cfg.lama_pinjam_hari}"></label><div class="field"><span>Jatuh tempo</span><div id="jt" style="padding:10px 0;font-weight:700"></div></div></div>
+    <label class="field"><span>Catatan <em>(opsional)</em></span><input id="ct" maxlength="200"></label>
+    <div class="sumline"><span>Denda keterlambatan</span><b>${rp(S.cfg.denda_per_hari)} / buku / hari</b></div>
+    <div class="mfoot"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan Peminjaman</button></div></form>` });
+  const jt = () => { const d = new Date(); d.setDate(d.getDate() + (parseInt(m.$('#du').value, 10) || 0)); m.$('#jt').textContent = tgl(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')); };
+  const cariAng = () => { const v = m.$('#pa').value.trim(); const mm = v.match(/^(A\d+)/i); return ang.find(a => mm ? a.id_anggota.toUpperCase() === mm[1].toUpperCase() : a.nama.toLowerCase() === v.toLowerCase()); };
+  const drawSel = () => { m.$('#ps').innerHTML = sel.map(id => { const b = buku.find(x => x.id_buku === id); return `<span>${esc(b.judul)}<button type="button" data-rm="${esc(id)}" aria-label="Hapus ${esc(b.judul)}">×</button></span>`; }).join(''); m.$$('[data-rm]').forEach(x => x.onclick = () => { sel.splice(sel.indexOf(x.dataset.rm), 1); drawSel(); drawPick(); }); };
+  const drawPick = () => {
+    const t = m.$('#pb').value.toLowerCase().trim(), box = m.$('#pr');
+    const L = buku.filter(b => !sel.includes(b.id_buku) && (!t || [b.judul, b.penulis, b.rak, b.id_buku].join(' ').toLowerCase().includes(t))).slice(0, 8);
+    box.hidden = !t && !m.$('#pb').matches(':focus');
+    box.innerHTML = L.length ? L.map(b => `<button type="button" data-id="${esc(b.id_buku)}"><span><b>${esc(b.judul)}</b> <span class="muted">· ${esc(b.penulis)}</span></span><span class="badge b-ok">${b.stok_tersedia} tersedia</span></button>`).join('') : '<div class="empty">Tidak ada buku tersedia yang cocok.</div>';
+    $$('button', box).forEach(x => x.onmousedown = e => { e.preventDefault(); if (sel.length >= maks) return toast(`Maksimal ${maks} buku per peminjaman.`, 'err'); sel.push(x.dataset.id); m.$('#pb').value = ''; drawSel(); drawPick(); });
+  };
+  m.$('#pb').oninput = drawPick; m.$('#pb').onfocus = drawPick; m.$('#pb').onblur = () => { m.$('#pr').hidden = true; };
+  m.$('#du').oninput = jt; jt();
+  m.$('#pa').onchange = () => { const a = cariAng(); m.$('#pai').textContent = a ? (a.sedang_pinjam ? `Sedang meminjam ${a.sedang_pinjam} buku${a.terlambat ? ' — ada yang TERLAMBAT' : ''}.` : 'Tidak sedang meminjam.') : 'Anggota tidak ditemukan.'; };
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    const a = cariAng(); if (!a) return toast('Pilih anggota dari daftar.', 'err');
+    if (!sel.length) return toast('Pilih minimal satu buku.', 'err');
+    try {
+      const r = await busy($('.btn-primary', m.el), () => call('pinjam_baru', { id_anggota: a.id_anggota, id_buku: sel, durasi: m.$('#du').value, catatan: m.$('#ct').value }));
+      m.close(); toast(`${r.id_peminjaman} tercatat. Jatuh tempo ${tgl(r.tgl_jatuh_tempo)}.`, 'ok'); after();
+    } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/* ============================================================
+ * PENGGUNA (admin)
+ * ============================================================ */
+async function pgPengguna(v) {
+  let data = await call('pengguna_list');
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Pengguna</h2><p class="sub">Akun admin dan petugas yang bisa masuk ke aplikasi.</p></div><button class="btn btn-primary" id="add" type="button">${ICON.plus} Tambah Pengguna</button></div><div id="tb"></div></div>`;
+  const draw = () => {
+    $('#tb').innerHTML = `<div class="tblwrap"><table class="tbl"><thead><tr><th>Username</th><th>Nama</th><th>Peran</th><th>Status</th><th>Login terakhir</th><th></th></tr></thead><tbody>${data.map(u => `<tr><td><b>${esc(u.username)}</b></td><td>${esc(u.nama)}</td><td><span class="badge ${u.role === 'admin' ? 'b-tan' : 'b-mute'}">${u.role === 'admin' ? 'Admin' : 'Petugas'}</span></td><td><span class="badge ${u.aktif === 'ya' ? 'b-ok' : 'b-mute'}">${u.aktif === 'ya' ? 'Aktif' : 'Nonaktif'}</span></td><td>${esc(u.login_terakhir || '—')}</td><td class="act"><button class="btn btn-line btn-sm" data-u="${esc(u.username)}" type="button">Ubah</button></td></tr>`).join('')}</tbody></table></div>`;
+    $$('#tb [data-u]').forEach(b => b.onclick = () => formUser(data.find(u => u.username === b.dataset.u), reload));
+  };
+  const reload = async () => { data = await call('pengguna_list'); draw(); };
+  $('#add').onclick = () => formUser(null, reload);
+  draw();
+}
+
+function formUser(u, after) {
+  const edit = !!u; u = u || { role: 'petugas', aktif: 'ya' };
+  const diri = edit && u.username === S.user.username;
+  const m = openModal({ title: edit ? 'Ubah Pengguna' : 'Tambah Pengguna', html: `<form class="form2" id="f">
+    <label class="field"><span>Username</span><input name="username" required value="${esc(u.username)}" ${edit ? 'readonly' : ''} autocapitalize="none"></label>
+    <label class="field"><span>Nama lengkap</span><input name="nama" required value="${esc(u.nama)}"></label>
+    <label class="field"><span>Peran</span><select name="role" ${diri ? 'disabled' : ''}><option value="petugas" ${u.role === 'petugas' ? 'selected' : ''}>Petugas</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></label>
+    <label class="field"><span>Status</span><select name="aktif" ${diri ? 'disabled' : ''}><option value="ya" ${u.aktif === 'ya' ? 'selected' : ''}>Aktif</option><option value="tidak" ${u.aktif === 'tidak' ? 'selected' : ''}>Nonaktif</option></select></label>
+    <label class="field full"><span>${edit ? 'Atur ulang kata sandi <em>(kosongkan jika tidak diubah)</em>' : 'Kata sandi <em>(min. 8 karakter)</em>'}</span><input type="password" name="password" minlength="8" ${edit ? '' : 'required'} autocomplete="new-password"></label>
+    <div class="mfoot">${edit && !diri ? '<button type="button" class="btn btn-danger" id="del">Hapus</button>' : ''}<span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan</button></div></form>` });
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    const p = fdata(e.target); if (diri) { p.role = u.role; p.aktif = u.aktif; } p.baru = !edit; p.username = u.username || p.username;
+    try { await busy($('.btn-primary', m.el), () => call('pengguna_simpan', p)); m.close(); toast('Pengguna disimpan.', 'ok'); after(); }
+    catch (er) { toast(er.message, 'err'); }
+  };
+  if (m.$('#del')) m.$('#del').onclick = async () => {
+    if (!await konfirm(`Hapus pengguna “${u.username}”?`, 'Hapus')) return;
+    try { await call('pengguna_hapus', { username: u.username }); m.close(); toast('Pengguna dihapus.', 'ok'); after(); } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/* ============================================================
+ * PENGATURAN (admin)
+ * ============================================================ */
+async function pgPengaturan(v) {
+  const d = await call('pengaturan_get'), c = d.cfg;
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Pengaturan</h2><p class="sub">Aturan peminjaman dan denda. Berlaku untuk transaksi berikutnya; denda buku yang masih dipinjam dihitung ulang dengan tarif terbaru.</p></div></div>
+    <form id="f" class="card form2" style="max-width:720px">
+    <label class="field full"><span>Nama perpustakaan</span><input name="nama_perpustakaan" required maxlength="60" value="${esc(c.nama_perpustakaan)}"></label>
+    <label class="field"><span>Denda per hari <em>(Rp / buku)</em></span><input type="number" min="0" name="denda_per_hari" value="${c.denda_per_hari}"></label>
+    <label class="field"><span>Batas denda per buku <em>(Rp, 0 = bebas)</em></span><input type="number" min="0" name="denda_maksimal" value="${c.denda_maksimal}"></label>
+    <label class="field"><span>Lama pinjam <em>(hari)</em></span><input type="number" min="1" max="365" name="lama_pinjam_hari" value="${c.lama_pinjam_hari}"></label>
+    <label class="field"><span>Maks. buku per anggota</span><input type="number" min="1" max="50" name="maks_buku_per_anggota" value="${c.maks_buku_per_anggota}"></label>
+    <label class="field"><span>Maks. perpanjangan <em>(kali)</em></span><input type="number" min="0" max="10" name="maks_perpanjang" value="${c.maks_perpanjang}"></label>
+    <label class="field"><span>Anggota terlambat</span><select name="blokir_jika_terlambat"><option value="ya" ${c.blokir_jika_terlambat === 'ya' ? 'selected' : ''}>Blokir pinjam baru</option><option value="tidak" ${c.blokir_jika_terlambat === 'tidak' ? 'selected' : ''}>Tetap boleh meminjam</option></select></label>
+    <div class="mfoot"><a class="btn btn-line" href="${esc(d.url_spreadsheet)}" target="_blank" rel="noopener">Buka spreadsheet database</a><span class="sp"></span><button class="btn btn-primary">Simpan Pengaturan</button></div></form>
+    <p class="sub" style="margin-top:14px">Versi aplikasi ${esc(d.versi)}</p></div>`;
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      S.cfg = await busy($('.btn-primary', v), () => call('pengaturan_simpan', fdata(e.target)));
+      $('.brand span').textContent = S.cfg.nama_perpustakaan; toast('Pengaturan disimpan.', 'ok');
+    } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+})();
+</script>
