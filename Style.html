@@ -196,4 +196,30 @@ table.tbl{width:100%;border-collapse:collapse;font-size:13.5px}
   .wz-top,.wz-body,.wz-foot{padding-left:20px;padding-right:20px}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+/* ===== Navigasi HP: burger + laci ===== */
+.burger{display:none;place-items:center;width:40px;height:40px;margin-left:-6px;border:0;border-radius:10px;background:none;color:inherit;cursor:pointer;flex:none}
+.burger span{display:block;width:20px;height:2px;border-radius:2px;background:currentColor}
+.burger span+span{margin-top:5px}
+.burger:hover{background:var(--soft)}
+.laci{position:fixed;inset:0;z-index:50;visibility:hidden;transition:visibility 0s .22s}
+.laci.buka{visibility:visible;transition:none}
+.laci-bg{position:absolute;inset:0;background:rgba(20,16,12,.45);opacity:0;transition:opacity .22s}
+.laci.buka .laci-bg{opacity:1}
+.laci-panel{position:absolute;left:0;top:0;bottom:0;width:min(300px,84vw);background:var(--card);box-shadow:8px 0 40px var(--shadow);display:flex;flex-direction:column;transform:translateX(-102%);transition:transform .22s ease;overflow-y:auto}
+.laci.buka .laci-panel{transform:none}
+.laci-head{display:flex;align-items:center;gap:10px;padding:16px 14px 16px 18px;border-bottom:1px solid var(--line)}
+.laci-head .brand{flex:1;font-size:20px;text-decoration:none;color:inherit}
+.laci-head .x{width:36px;height:36px;display:grid;place-items:center;border:0;border-radius:10px;background:none;color:inherit;cursor:pointer;font-size:17px}
+.laci-nav{display:flex;flex-direction:column;gap:2px;padding:10px}
+.laci-nav a{display:flex;align-items:center;gap:12px;padding:12px;border-radius:10px;text-decoration:none;font-weight:700;font-size:15px;color:inherit}
+.laci-nav a:hover{background:var(--soft)}
+.laci-nav a.on{background:var(--pri-ll);color:var(--pri-d)}
+.laci-akun{margin-top:auto;padding:14px;border-top:1px solid var(--line);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.laci-akun .siapa{flex:1;font-size:13px;opacity:.75}
+@media (min-width:901px){ .laci{display:none} }
+@media (max-width:900px){
+  .burger{display:grid}
+  .nav{display:none}   /* menu utama pindah ke laci — tidak lagi digeser */
+  .who{display:none}   /* akun pindah ke laci */
+}
 </style>
